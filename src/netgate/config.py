@@ -12,6 +12,8 @@ DEFAULT_STATE_DIR = "~/.config/netgate"
 # Адрес, которым xray проверяет живой узел в балансировщике. Это не
 # пользовательский запрос — обычный generate_204 по IP, без DNS.
 DEFAULT_PROBE_URL = "http://142.251.150.119/generate_204"
+# Адрес для `netgate check`: HTTPS, чтобы проверять и TLS-рукопожатие через узел.
+DEFAULT_HEALTH_URL = "https://www.gstatic.com/generate_204"
 
 
 @dataclass
@@ -24,6 +26,7 @@ class Config:
     http_port: int = 10809
     node_port_base: int = 11101
     probe_url: str = DEFAULT_PROBE_URL
+    health_url: str = DEFAULT_HEALTH_URL
 
     @property
     def config_file(self) -> Path:
@@ -47,6 +50,10 @@ class Config:
         """Результат `xray render`: только посмотреть/проверить, никого не будит."""
         return self.state_dir / "xray.preview.json"
 
+    @property
+    def health_file(self) -> Path:
+        return self.state_dir / "health.json"
+
     def save(self) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         data = {
@@ -56,6 +63,7 @@ class Config:
             "http_port": self.http_port,
             "node_port_base": self.node_port_base,
             "probe_url": self.probe_url,
+            "health_url": self.health_url,
         }
         _atomic_write(self.config_file, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
 
@@ -74,7 +82,9 @@ def load_config(state_dir: str | Path | None = None) -> Config:
             data = json.loads(cfg.config_file.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             data = {}
-        for key in ("xray_bin", "socks_port", "http_port", "node_port_base", "probe_url"):
+        for key in (
+            "xray_bin", "socks_port", "http_port", "node_port_base", "probe_url", "health_url"
+        ):
             if data.get(key):
                 setattr(cfg, key, data[key])
         if data.get("xray_config"):

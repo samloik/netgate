@@ -49,6 +49,28 @@
 - Установка: `sudo bash scripts/install-root.sh` (кладёт хелпер, пишет оба юнита с
   подставленным `$HOME` пользователя, `daemon-reload`, `enable --now netgate-apply.path`).
 
+## Здоровье (шаг 3)
+
+- `netgate check` — curl через socks `127.0.0.1:111NN` (порт берётся из действующего
+  конфига xray, inbound `node-<tag>`) на HTTPS-URL (`health_url`, по умолчанию
+  `https://www.gstatic.com/generate_204`; `--url` или `node.probe` перекрывают).
+  ok = curl rc 0 и HTTP 2xx/3xx; таймаут по умолчанию 10 с.
+- `health.json` — `{nodes: {tag: {ok, seconds, status, error, at}}}`; `dead_nodes` считает
+  мёртвыми только свежие записи (TTL 30 мин), старое «мёртв» не выкидывает узел навсегда.
+- `render(..., dead)` фильтрует пулы: мёртвый/выключенный узел выпадает из selector и
+  `outboundTag`-пула; правило с опустевшим пулом не ставится (трафик уходит в default).
+  Outbound и порт узла остаются в конфиге — поэтому мёртвого продолжают проверять и он
+  сам возвращается. Если умер весь default-пул — берём его как есть (без выключенных),
+  НЕ подменяем на `direct`: трафик не должен молча уходить в обход VPN.
+- `netgate check --apply` применяет конфиг только если sha изменился; user-таймер
+  `netgate-check.timer` (OnUnitActiveSec=180s) делает это каждые 3 минуты.
+- Живой замер 20.12.2026: `proxy-1-de` — `curl (28) timed out` за 10 с (мёртв),
+  `proxy-2-us` 204 · 0.82 с, `proxy-3-youtube` 204 · 0.93 с; `--apply` — «конфиг не
+  изменился» (мёртвый в пулы не входил).
+- Ограничение: probe ловит мёртвый узел/обрыв/TLS, но НЕ ловит YouTube bot-check
+  (на прижатом узле `youtube.com` и `gstatic` отдают 204/200). Для этого нужен отдельный
+  `yt-dlp`-probe — это следующий возможный шаг, не сделан.
+
 ## Эскиз API (шаг 4)
 
 - `GET /health` → `{ok: true}`; `GET /status` → узлы, пулы, последние проверки;

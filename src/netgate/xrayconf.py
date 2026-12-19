@@ -44,7 +44,9 @@ def node_port(cfg: Config, nodes: list[Node], tag: str) -> int | None:
 
 
 def check_refs(nodes: list[Node], routes: Routes) -> None:
-    known = {n.tag for n in enabled_nodes(nodes)} | {DIRECT}
+    # Сверяем с инвентарём целиком: выключенный или мёртвый узел в пуле — не
+    # опечатка (его отфильтрует render), а вот незнакомый тег — ошибка.
+    known = {n.tag for n in nodes if n.kind != "direct"} | {DIRECT}
     for route in routes.rules:
         for tag in route.pool:
             if tag not in known:
@@ -54,10 +56,15 @@ def check_refs(nodes: list[Node], routes: Routes) -> None:
             raise RenderError(f"пул по умолчанию: узла «{tag}» нет среди включённых")
 
 
-def render(cfg: Config, nodes: list[Node], routes: Routes) -> dict:
+def render(cfg: Config, nodes: list[Node], routes: Routes, dead: set[str] | None = None) -> dict:
+    dead = set(dead or ())
     check_refs(nodes, routes)
     active = enabled_nodes(nodes)
     tags = [n.tag for n in active]
+
+    def usable(pool: list[str]) -> list[str]:
+        """Кто из пула реально может работать: включён, существует и не мёртв."""
+        return [t for t in pool if t == DIRECT or (t in tags and t not in dead)]
 
     inbounds: list[dict] = [
         {
@@ -120,9 +127,19 @@ def render(cfg: Config, nodes: list[Node], routes: Routes) -> dict:
         return ("balancerTag", balancer_tag)
 
     for route in routes.rules:
-        key, value = target(route.name, route.pool)
+        pool = usable(route.pool)
+        if not pool:
+            # Весь пул выключен или мёртв: правило не ставим, трафик уйдёт в default.
+            continue
+        key, value = target(route.name, pool)
         rules.append({"type": "field", "domain": route.domains, key: value})
-    key, value = target("default", routes.default)
+    default_pool = usable(routes.default)
+    if not default_pool:
+        # Все узлы пула по умолчанию мертвы: не подменяем их на direct молча,
+        # а отдаём пул как есть (без несуществующих/выключенных) — пусть xray
+        # пробует, а не выпускает трафик в обход VPN.
+        default_pool = [t for t in routes.default if t == DIRECT or t in tags] or [DIRECT]
+    key, value = target("default", default_pool)
     rules.append({"type": "field", "network": "tcp,udp", key: value})
 
     config: dict = {
@@ -146,8 +163,12 @@ def render(cfg: Config, nodes: list[Node], routes: Routes) -> dict:
     return config
 
 
-def render_json(cfg: Config, nodes: list[Node], routes: Routes) -> str:
-    return json.dumps(render(cfg, nodes, routes), ensure_ascii=False, indent=2) + "\n"
+def render_json(
+    cfg: Config, nodes: list[Node], routes: Routes, dead: set[str] | None = None
+) -> str:
+    return (
+        json.dumps(render(cfg, nodes, routes, dead), ensure_ascii=False, indent=2) + "\n"
+    )
 
 
 def validate_config(cfg: Config, config: dict) -> tuple[bool, str]:

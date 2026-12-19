@@ -64,9 +64,10 @@ def apply_config(
     after_write: Callable[[str], None] | None = None,
     sleep=time.sleep,
     clock=time.monotonic,
+    dead: set[str] | None = None,
 ) -> ApplyResult:
     """Собрать, записать xray.json и дождаться ответа root-хелпера."""
-    text = render_json(cfg, nodes, routes)
+    text = render_json(cfg, nodes, routes, dead)
     sha = sha256_text(text)
     if not helper_installed():
         return ApplyResult(ok=False, message=NOT_INSTALLED, sha=sha, installed=False)

@@ -216,3 +216,52 @@ def test_import_then_render_roundtrip(tmp_path):
     config = render(cfg, nodes, routes)
     assert [o["tag"] for o in config["outbounds"]] == ["proxy-1-de", "proxy-3-youtube", "direct"]
     json.dumps(config)
+
+
+def test_dead_node_is_dropped_from_pool(tmp_path):
+    cfg = make_cfg(tmp_path)
+    nodes = [node("a"), node("b")]
+    config = render(cfg, nodes, Routes(default=["a", "b"]), dead={"b"})
+    assert config["routing"]["rules"][-1] == {
+        "type": "field", "network": "tcp,udp", "outboundTag": "a",
+    }
+    assert "balancers" not in config["routing"]
+    # узел остаётся в конфиге со своим портом: его продолжают проверять
+    assert [o["tag"] for o in config["outbounds"]] == ["a", "b", "direct"]
+    assert node_port(cfg, nodes, "b") == 11102
+
+
+def test_dead_node_removed_from_balancer(tmp_path):
+    cfg = make_cfg(tmp_path)
+    nodes = [node("a"), node("b"), node("c")]
+    config = render(cfg, nodes, Routes(default=["a", "b", "c"]), dead={"b"})
+    assert config["routing"]["balancers"][0]["selector"] == ["a", "c"]
+
+
+def test_dead_rule_pool_is_skipped_and_falls_to_default(tmp_path):
+    cfg = make_cfg(tmp_path)
+    routes = Routes(
+        rules=[Route(name="youtube", domains=["domain:youtube.com"], pool=["yt"])],
+        default=["yt", "us"],
+    )
+    nodes = [node("yt"), node("us")]
+    config = render(cfg, nodes, routes, dead={"yt"})
+    assert all(r.get("domain") != ["domain:youtube.com"] for r in config["routing"]["rules"])
+    assert config["routing"]["rules"][-1]["outboundTag"] == "us"
+
+
+def test_disabled_node_in_pool_is_filtered_not_error(tmp_path):
+    cfg = make_cfg(tmp_path)
+    nodes = [node("a"), node("b")]
+    nodes[1].enabled = False
+    config = render(cfg, nodes, Routes(default=["a", "b"]))
+    assert config["routing"]["rules"][-1] == {
+        "type": "field", "network": "tcp,udp", "outboundTag": "a",
+    }
+
+
+def test_all_default_dead_keeps_nodes_instead_of_leaking_direct(tmp_path):
+    cfg = make_cfg(tmp_path)
+    config = render(cfg, [node("a"), node("b")], Routes(default=["a", "b"]), dead={"a", "b"})
+    assert config["routing"]["rules"][-1]["balancerTag"] == "pool-default"
+    assert config["routing"]["balancers"][0]["selector"] == ["a", "b"]

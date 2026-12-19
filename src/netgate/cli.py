@@ -6,7 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import __version__
+from . import __version__, health, timer
 from . import apply as apply_module
 from .config import Config, load_config
 from .importer import ImportErrorXray, import_from_xray
@@ -49,11 +49,13 @@ def cmd_status(cfg: Config, args: argparse.Namespace) -> int:
         print("узлы: пусто — добавь ссылкой: netgate nodes add 'vless://…'")
     else:
         print(f"узлы ({len(nodes)}):")
+        dead = _dead(cfg)
         for node in nodes:
             mark = "+" if node.enabled else "-"
             where = "direct (без VPN)" if node.kind == "direct" else f"{node.address}:{node.port}"
             groups = f" · {', '.join(node.groups)}" if node.groups else ""
-            print(f"  {mark} {node.tag:<22} {node.kind:<7} {where}{groups}")
+            sick = " · мёртв" if node.tag in dead else ""
+            print(f"  {mark} {node.tag:<22} {node.kind:<7} {where}{groups}{sick}")
     if not routes.rules:
         print("маршруты: правил нет")
     else:
@@ -225,6 +227,11 @@ def cmd_xray_render(cfg: Config, args: argparse.Namespace) -> int:
     return 0
 
 
+def _dead(cfg: Config) -> set[str]:
+    """Мёртвые узлы по свежим записям health.json (пусто — ещё не проверяли)."""
+    return health.dead_nodes(health.load_health(cfg.health_file))
+
+
 def cmd_apply(cfg: Config, args: argparse.Namespace) -> int:
     nodes = load_nodes(cfg.nodes_file)
     routes = load_routes(cfg.routes_file)
@@ -235,6 +242,7 @@ def cmd_apply(cfg: Config, args: argparse.Namespace) -> int:
             routes,
             wait=not args.no_wait,
             timeout=args.timeout,
+            dead=_dead(cfg),
         )
     except RenderError as exc:
         _err(f"конфиг не собрался: {exc}")
@@ -253,13 +261,16 @@ def cmd_doctor(cfg: Config, args: argparse.Namespace) -> int:
         problems += 1
     nodes = load_nodes(cfg.nodes_file)
     routes = load_routes(cfg.routes_file)
+    dead = _dead(cfg)
     print(f"  · узлов: {len(nodes)} (включено {sum(1 for n in nodes if n.enabled)})")
     print(f"  · маршрутов: {len(routes.rules)}, по умолчанию: {', '.join(routes.default)}")
+    if dead:
+        print(f"  · мёртвые по health: {', '.join(sorted(dead))}")
     if not Path(cfg.xray_bin).is_file():
         print(f"  · нет бинарника xray: {cfg.xray_bin}")
         problems += 1
     try:
-        config = render(cfg, nodes, routes)
+        config = render(cfg, nodes, routes, dead)
     except RenderError as exc:
         print(f"  · конфиг не собирается: {exc}")
         problems += 1
@@ -273,7 +284,7 @@ def cmd_doctor(cfg: Config, args: argparse.Namespace) -> int:
         problems += 1
     else:
         last = apply_module.last_result()
-        wanted = apply_module.sha256_text(render_json(cfg, nodes, routes))
+        wanted = apply_module.sha256_text(render_json(cfg, nodes, routes, dead))
         if not last:
             print("  · применение: ещё не было — netgate apply")
             problems += 1
@@ -293,6 +304,77 @@ def cmd_doctor(cfg: Config, args: argparse.Namespace) -> int:
     return 0 if problems == 0 else 1
 
 
+def _node_ports(cfg: Config) -> dict[str, int]:
+    """Порты узлов из действующего конфига xray (inbound с тегом node-<tag>)."""
+    config = active_config(cfg) or {}
+    ports: dict[str, int] = {}
+    for inbound in config.get("inbounds") or []:
+        tag = str(inbound.get("tag") or "")
+        if tag.startswith("node-"):
+            ports[tag[len("node-"):]] = int(inbound.get("port") or 0)
+    return ports
+
+
+def cmd_check(cfg: Config, args: argparse.Namespace) -> int:
+    nodes = load_nodes(cfg.nodes_file)
+    routes = load_routes(cfg.routes_file)
+    entries = health.load_health(cfg.health_file)
+    targets = [n for n in nodes if n.enabled and n.kind != "direct"]
+    if args.tag:
+        wanted = set(args.tag)
+        unknown = wanted - {n.tag for n in nodes}
+        if unknown:
+            _err(f"нет таких узлов: {', '.join(sorted(unknown))}")
+            return 1
+        targets = [n for n in targets if n.tag in wanted]
+    if not targets:
+        print("проверять нечего: нет включённых узлов")
+        return 0
+    ports = _node_ports(cfg)
+    missing = [n.tag for n in targets if n.tag not in ports]
+    if missing:
+        _err(
+            "в действующем конфиге xray нет портов узлов: "
+            f"{', '.join(missing)} — сначала netgate apply"
+        )
+        return 2
+    print(f"проверка узлов: {len(targets)} · {args.url or cfg.health_url}")
+    for node in targets:
+        url = args.url or node.probe or cfg.health_url
+        probe = health.probe_node(ports[node.tag], url, timeout=args.timeout)
+        entries = health.record(entries, node.tag, probe)
+        health.save_health(cfg.health_file, entries)
+        if probe["ok"]:
+            print(f"  ok    {node.tag:<22} :{ports[node.tag]}  "
+                  f"{probe['status']} · {probe['seconds']:.2f} с")
+        else:
+            print(f"  МЁРТВ {node.tag:<22} :{ports[node.tag]}  {probe['error'] or '-'}")
+    dead = health.dead_nodes(entries)
+    if dead:
+        print(f"мёртвые: {', '.join(sorted(dead))}")
+    if args.apply:
+        text = render_json(cfg, nodes, routes, dead)
+        last = apply_module.last_result()
+        if last and last.get("sha") == apply_module.sha256_text(text):
+            print("конфиг не изменился — применять нечего")
+            return 0
+        result = apply_module.apply_config(cfg, nodes, routes, dead=dead)
+        print(result.message)
+        print(f"sha256: {result.sha[:12]}")
+        return 0 if result.ok else 1
+    return 0
+
+
+def cmd_install_timer(cfg: Config, args: argparse.Namespace) -> int:
+    ok, detail = timer.install_timer(interval_sec=args.interval)
+    if not ok:
+        _err(detail)
+        return 1
+    print(f"таймер установлен: {detail}")
+    print(f"  netgate-check.timer → netgate check --apply каждые {args.interval} с")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="netgate", description=__doc__)
     parser.add_argument(
@@ -309,6 +391,19 @@ def build_parser() -> argparse.ArgumentParser:
     apply_p.add_argument("--timeout", type=float, default=30.0)
     apply_p.add_argument("--no-wait", action="store_true", help="только записать xray.json")
     apply_p.set_defaults(func=cmd_apply)
+
+    check_p = sub.add_parser("check", help="проверить узлы HTTPS-запросом через их порты")
+    check_p.add_argument("--tag", action="append", default=[], help="только эти узлы")
+    check_p.add_argument("--url", default=None, help="свой URL проверки")
+    check_p.add_argument("--timeout", type=float, default=10.0)
+    check_p.add_argument(
+        "--apply", action="store_true", help="переприменить конфиг, если здоровье сменило пулы"
+    )
+    check_p.set_defaults(func=cmd_check)
+
+    timer_p = sub.add_parser("install-timer", help="user-таймер netgate check --apply")
+    timer_p.add_argument("--interval", type=int, default=180, help="секунды между проверками")
+    timer_p.set_defaults(func=cmd_install_timer)
 
     nodes_p = sub.add_parser("nodes", help="инвентарь узлов")
     nodes_sub = nodes_p.add_subparsers(dest="nodes_command", required=True)

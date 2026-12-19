@@ -16,7 +16,7 @@
    └─────────────┘  (leastPing)             └───────────────────┘
 ```
 
-## Что уже есть (шаги 1–2)
+## Что уже есть (шаги 1–3)
 
 - `nodes.json` — инвентарь узлов: `vless` (Reality/TLS), `socks`, `direct`. Импорт из
   действующего конфига xray и из ссылки `vless://…`.
@@ -34,9 +34,15 @@
   перезапускает xray и при сбое откатывается на прошлый. Результат — в
   `/var/lib/netgate/apply.json` (его читают `netgate apply` и `netgate doctor`).
 - `xray render` пишет только `xray.preview.json` и ничего не применяет.
+- **Здоровье узлов** (`netgate check`): настоящий HTTPS-запрос через socks-порт узла
+  (`111NN`), состояние в `health.json` (запись старше 30 мин не приговор). Мёртвый узел
+  выпадает из пулов при следующем рендере, его outbound и порт остаются — поэтому его
+  продолжают проверять, и после успешной проверки он сам возвращается в пул.
+  `netgate check --apply` переприменяет конфиг, только если он изменился.
+  `netgate install-timer` ставит user-таймер `netgate-check.timer` (каждые 3 минуты).
+  Свой URL проверки — `--url`, у узла — поле `probe`, общий — `health_url` в `config.json`.
 
-Чего ещё нет (следующие шаги): проверка здоровья узлов реальным запросом, HTTP API,
-перевод проектов на netgate.
+Чего ещё нет (следующие шаги): HTTP API, перевод проектов на netgate.
 
 ## Быстрый старт
 
@@ -57,6 +63,10 @@ make check
 # один раз (root): хелпер применения + path-unit
 sudo bash scripts/install-root.sh
 .venv/bin/netgate apply                      # записать xray.json и дождаться ответа хелпера
+
+.venv/bin/netgate check                      # проверить узлы HTTPS-запросом через их порты
+.venv/bin/netgate check --apply              # то же + переприменить, если пулы изменились
+.venv/bin/netgate install-timer              # user-таймер: check --apply каждые 3 минуты
 ```
 
 Другой каталог состояния: `--state-dir DIR` или `NETGATE_STATE_DIR=DIR`.
@@ -70,6 +80,8 @@ sudo bash scripts/install-root.sh
 | `src/netgate/importer.py` | импорт узлов и маршрутов из конфига xray |
 | `src/netgate/xrayconf.py` | сборка конфига xray, `xray -test` |
 | `src/netgate/apply.py` | запись `xray.json`, ожидание ответа root-хелпера |
+| `src/netgate/health.py` | проверка узла HTTPS через его порт, `health.json`, `dead_nodes` |
+| `src/netgate/timer.py` | user-юниты `netgate-check.{service,timer}` |
 | `scripts/netgate-apply.py` | root-хелпер: белый список → `xray -test` → бэкап → установка → перезапуск → откат |
 | `scripts/install-root.sh` | установка хелпера и `netgate-apply.{path,service}` (один раз, root) |
 | `src/netgate/config.py` | пути и порты, `config.json` в каталоге состояния |

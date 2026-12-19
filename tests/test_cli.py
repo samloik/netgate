@@ -198,3 +198,147 @@ def test_render_check_and_doctor(tmp_path, capsys, monkeypatch):
     )
     assert run(state, "doctor") == 0
     assert "без замечаний" in capsys.readouterr().out
+
+
+def _write_state_config(state, active_path):
+    (state / "config.json").write_text(
+        json.dumps({"xray_config": str(active_path)}), encoding="utf-8"
+    )
+
+
+def _write_active(path, ports):
+    inbounds = [{"tag": "socks-in", "port": 10808, "protocol": "socks", "listen": "0.0.0.0"}]
+    inbounds += [
+        {"tag": f"node-{tag}", "port": port, "protocol": "socks", "listen": "127.0.0.1"}
+        for tag, port in ports.items()
+    ]
+    path.write_text(json.dumps({"inbounds": inbounds}), encoding="utf-8")
+
+
+def test_check_probes_through_node_ports_and_saves_health(tmp_path, capsys, monkeypatch):
+    from netgate import health
+
+    state = tmp_path / "state"
+    run(state, "init")
+    run(state, "nodes", "add", LINK, "--tag", "yt")
+    run(state, "nodes", "add", LINK, "--tag", "us")
+    active = tmp_path / "active.json"
+    _write_active(active, {"yt": 11101, "us": 11102})
+    _write_state_config(state, active)
+
+    seen = {}
+
+    def fake_probe(port, url, timeout=10.0):
+        seen[port] = url
+        if port == 11102:
+            return {"ok": False, "seconds": 10.0, "status": None, "error": "таймаут", "url": url}
+        return {"ok": True, "seconds": 0.6, "status": 204, "error": "", "url": url}
+
+    monkeypatch.setattr(health, "probe_node", fake_probe)
+    assert run(state, "check") == 0
+    out = capsys.readouterr().out
+    assert "ok    yt" in out and "МЁРТВ us" in out and "мёртвые: us" in out
+    assert set(seen) == {11101, 11102}
+    saved = json.loads((state / "health.json").read_text(encoding="utf-8"))
+    assert saved["nodes"]["yt"]["ok"] is True
+    assert saved["nodes"]["us"]["ok"] is False
+
+    assert run(state, "status") == 0
+    out = capsys.readouterr().out
+    assert "us" in out and "мёртв" in out
+
+
+def test_check_without_node_ports_asks_to_apply(tmp_path, capsys):
+    state = tmp_path / "state"
+    run(state, "init")
+    run(state, "nodes", "add", LINK, "--tag", "yt")
+    active = tmp_path / "active.json"
+    _write_active(active, {})
+    _write_state_config(state, active)
+    assert run(state, "check") == 2
+    assert "сначала netgate apply" in capsys.readouterr().err
+
+
+def test_check_unknown_tag_is_error(tmp_path, capsys):
+    state = tmp_path / "state"
+    run(state, "init")
+    run(state, "nodes", "add", LINK, "--tag", "yt")
+    assert run(state, "check", "--tag", "ghost") == 1
+    assert "нет таких узлов" in capsys.readouterr().err
+
+
+def test_check_apply_passes_dead_to_apply(tmp_path, capsys, monkeypatch):
+    from netgate import apply as apply_module
+    from netgate import health
+
+    state = tmp_path / "state"
+    run(state, "init")
+    run(state, "nodes", "add", LINK, "--tag", "yt")
+    active = tmp_path / "active.json"
+    _write_active(active, {"yt": 11101})
+    _write_state_config(state, active)
+    monkeypatch.setattr(
+        health,
+        "probe_node",
+        lambda port, url, timeout=10.0: {
+            "ok": False, "seconds": 1.0, "status": 599, "error": "HTTP 599", "url": url,
+        },
+    )
+    monkeypatch.setattr(apply_module, "last_result", lambda: None)
+    called = {}
+
+    def fake_apply(cfg, nodes, routes, dead=None, **kw):
+        called["dead"] = dead
+        return apply_module.ApplyResult(ok=True, message="конфиг применён", sha="abc123")
+
+    monkeypatch.setattr(apply_module, "apply_config", fake_apply)
+    assert run(state, "check", "--apply") == 0
+    out = capsys.readouterr().out
+    assert called["dead"] == {"yt"}
+    assert "конфиг применён" in out
+
+
+def test_check_apply_skips_when_config_unchanged(tmp_path, capsys, monkeypatch):
+    from netgate import apply as apply_module
+    from netgate import health
+    from netgate.config import load_config
+    from netgate.nodes import load_nodes
+    from netgate.routes import load_routes
+    from netgate.xrayconf import render_json
+
+    state = tmp_path / "state"
+    run(state, "init")
+    run(state, "nodes", "add", LINK, "--tag", "yt")
+    active = tmp_path / "active.json"
+    _write_active(active, {"yt": 11101})
+    _write_state_config(state, active)
+    monkeypatch.setattr(
+        health,
+        "probe_node",
+        lambda port, url, timeout=10.0: {
+            "ok": False, "seconds": 1.0, "status": None, "error": "таймаут", "url": url,
+        },
+    )
+    cfg = load_config(state)
+    wanted = apply_module.sha256_text(
+        render_json(cfg, load_nodes(cfg.nodes_file), load_routes(cfg.routes_file), {"yt"})
+    )
+    monkeypatch.setattr(apply_module, "last_result", lambda: {"ok": True, "sha": wanted})
+
+    def boom(*args, **kwargs):
+        raise AssertionError("apply не должен вызываться")
+
+    monkeypatch.setattr(apply_module, "apply_config", boom)
+    assert run(state, "check", "--apply") == 0
+    assert "не изменился" in capsys.readouterr().out
+
+
+def test_install_timer_cli(tmp_path, capsys, monkeypatch):
+    from netgate import timer
+
+    state = tmp_path / "state"
+    run(state, "init")
+    monkeypatch.setattr(timer, "install_timer", lambda interval_sec=180: (True, "/tmp/units"))
+    assert run(state, "install-timer", "--interval", "60") == 0
+    out = capsys.readouterr().out
+    assert "таймер установлен" in out and "каждые 60 с" in out
