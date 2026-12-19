@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+.ruff_cache/
+# Рабочие данные с адресами и UUID узлов — не в публичный репозиторий.
+nodes.json
+routes.json
+xray.json
+*.log
