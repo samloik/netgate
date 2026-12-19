@@ -77,6 +77,16 @@ def _parse_ts(value: object) -> float | None:
         return None
 
 
+def node_ports(active: dict | None) -> dict[str, int]:
+    """Порты узлов из конфига xray: inbound с тегом node-<tag>."""
+    ports: dict[str, int] = {}
+    for inbound in (active or {}).get("inbounds") or []:
+        tag = str(inbound.get("tag") or "")
+        if tag.startswith("node-"):
+            ports[tag[len("node-"):]] = int(inbound.get("port") or 0)
+    return ports
+
+
 def load_health(path: Path) -> dict[str, dict]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))

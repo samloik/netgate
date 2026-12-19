@@ -63,3 +63,38 @@ def install_timer(
             detail = (proc.stderr or proc.stdout or "").strip()[:300]
             return False, f"systemctl --user {' '.join(args)}: {detail}"
     return True, str(directory)
+
+
+def api_unit_text(binary: str, host: str, port: int) -> str:
+    return (
+        "[Unit]\n"
+        "Description=netgate: HTTP API (узлы, маршруты, здоровье)\n"
+        "After=network-online.target\n"
+        "Wants=network-online.target\n\n"
+        "[Service]\n"
+        f"ExecStart={binary} serve --host {host} --port {port}\n"
+        "Restart=always\n"
+        "RestartSec=3\n\n"
+        "[Install]\n"
+        "WantedBy=default.target\n"
+    )
+
+
+def install_api(
+    host: str = "0.0.0.0",
+    port: int = 8790,
+    binary: str | None = None,
+    units_dir: Path | None = None,
+    runner=_run,
+) -> tuple[bool, str]:
+    """Записать и включить user-юнит netgate-api.service. Возвращает (ок, путь)."""
+    directory = (units_dir or USER_UNITS).expanduser()
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / "netgate-api.service"
+    path.write_text(api_unit_text(binary or netgate_bin(), host, port), encoding="utf-8")
+    for args in (["daemon-reload"], ["enable", "--now", "netgate-api.service"]):
+        proc = runner(["systemctl", "--user", *args])
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()[:300]
+            return False, f"systemctl --user {' '.join(args)}: {detail}"
+    return True, str(path)

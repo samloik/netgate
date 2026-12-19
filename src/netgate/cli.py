@@ -6,7 +6,8 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import __version__, health, timer
+from . import __version__, health, proxyenv, timer
+from . import api as api_module
 from . import apply as apply_module
 from .config import Config, load_config
 from .importer import ImportErrorXray, import_from_xray
@@ -306,13 +307,7 @@ def cmd_doctor(cfg: Config, args: argparse.Namespace) -> int:
 
 def _node_ports(cfg: Config) -> dict[str, int]:
     """Порты узлов из действующего конфига xray (inbound с тегом node-<tag>)."""
-    config = active_config(cfg) or {}
-    ports: dict[str, int] = {}
-    for inbound in config.get("inbounds") or []:
-        tag = str(inbound.get("tag") or "")
-        if tag.startswith("node-"):
-            ports[tag[len("node-"):]] = int(inbound.get("port") or 0)
-    return ports
+    return health.node_ports(active_config(cfg))
 
 
 def cmd_check(cfg: Config, args: argparse.Namespace) -> int:
@@ -375,6 +370,39 @@ def cmd_install_timer(cfg: Config, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_serve(cfg: Config, args: argparse.Namespace) -> int:
+    import logging
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    key = api_module.api_key(cfg)
+    print(
+        f"netgate api: http://{args.host}:{args.port} · ключ: {cfg.state_dir / 'api.key'}",
+        flush=True,
+    )
+    print(f"  Authorization: Bearer {key[:4]}…{key[-4:]}", flush=True)
+    api_module.serve(cfg, host=args.host, port=args.port)
+    return 0
+
+
+def cmd_install_api(cfg: Config, args: argparse.Namespace) -> int:
+    ok, detail = timer.install_api(host=args.host, port=args.port)
+    if not ok:
+        _err(detail)
+        return 1
+    print(f"API-юнит установлен: {detail}")
+    print(f"  http://{args.host}:{args.port} · ключ: {cfg.state_dir / 'api.key'}")
+    return 0
+
+
+def cmd_env(cfg: Config, args: argparse.Namespace) -> int:
+    if args.write:
+        path = proxyenv.write_proxy_env(cfg)
+        print(f"записан: {path}")
+        return 0
+    print(proxyenv.env_text(cfg), end="")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="netgate", description=__doc__)
     parser.add_argument(
@@ -404,6 +432,22 @@ def build_parser() -> argparse.ArgumentParser:
     timer_p = sub.add_parser("install-timer", help="user-таймер netgate check --apply")
     timer_p.add_argument("--interval", type=int, default=180, help="секунды между проверками")
     timer_p.set_defaults(func=cmd_install_timer)
+
+    serve_p = sub.add_parser("serve", help="HTTP API (узлы, маршруты, здоровье)")
+    serve_p.add_argument("--host", default=api_module.DEFAULT_HOST)
+    serve_p.add_argument("--port", type=int, default=api_module.DEFAULT_PORT)
+    serve_p.set_defaults(func=cmd_serve)
+
+    api_p = sub.add_parser("install-api", help="user-юнит netgate-api.service")
+    api_p.add_argument("--host", default=api_module.DEFAULT_HOST)
+    api_p.add_argument("--port", type=int, default=api_module.DEFAULT_PORT)
+    api_p.set_defaults(func=cmd_install_api)
+
+    env_p = sub.add_parser("env", help="переменные прокси для проектов")
+    env_p.add_argument(
+        "--write", action="store_true", help="записать proxy.env в каталог состояния"
+    )
+    env_p.set_defaults(func=cmd_env)
 
     nodes_p = sub.add_parser("nodes", help="инвентарь узлов")
     nodes_sub = nodes_p.add_subparsers(dest="nodes_command", required=True)

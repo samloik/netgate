@@ -16,7 +16,7 @@
    └─────────────┘  (leastPing)             └───────────────────┘
 ```
 
-## Что уже есть (шаги 1–3)
+## Что уже есть (шаги 1–4)
 
 - `nodes.json` — инвентарь узлов: `vless` (Reality/TLS), `socks`, `direct`. Импорт из
   действующего конфига xray и из ссылки `vless://…`.
@@ -41,8 +41,21 @@
   `netgate check --apply` переприменяет конфиг, только если он изменился.
   `netgate install-timer` ставит user-таймер `netgate-check.timer` (каждые 3 минуты).
   Свой URL проверки — `--url`, у узла — поле `probe`, общий — `health_url` в `config.json`.
+- **HTTP API** (`netgate serve`, слушает `0.0.0.0:8790`): всё за ключом
+  `Authorization: Bearer <api.key>` (файл `~/.config/netgate/api.key`, hex, 0600,
+  создаётся сам), без ключа — только `GET /health`. Маршруты:
+  `GET /status`, `GET|POST /nodes`, `PATCH|DELETE /nodes/<tag>`,
+  `GET|POST /routes`, `DELETE /routes/<name>`, `POST /routes/default`,
+  `POST /check {"apply": bool}`, `POST /apply`, `GET /proxy.env`.
+- **`proxy.env`** — `netgate env --write` (и `GET /proxy.env`) пишет
+  `~/.config/netgate/proxy.env`: `ALL_PROXY=socks5h://127.0.0.1:10808`,
+  `HTTPS_PROXY/HTTP_PROXY=http://127.0.0.1:10809`, `NO_PROXY=127.0.0.1,localhost,::1`.
+  Проекту достаточно `source ~/.config/netgate/proxy.env` или адреса входа.
+- User-юнит API: `netgate install-api` (порт 8790, `Restart=always`).
 
-Чего ещё нет (следующие шаги): HTTP API, перевод проектов на netgate.
+Чего ещё нет: YouTube-осведомлённый probe (bot-check общим HTTPS-запросом не виден),
+починка падения бота видео-клипера на перезапуске xray, перевод новых проектов с
+собственных конфигов узлов на netgate.
 
 ## Быстрый старт
 
@@ -67,6 +80,11 @@ sudo bash scripts/install-root.sh
 .venv/bin/netgate check                      # проверить узлы HTTPS-запросом через их порты
 .venv/bin/netgate check --apply              # то же + переприменить, если пулы изменились
 .venv/bin/netgate install-timer              # user-таймер: check --apply каждые 3 минуты
+
+.venv/bin/netgate env --write                # ~/.config/netgate/proxy.env для проектов
+.venv/bin/netgate install-api                # user-юнит API на 0.0.0.0:8790
+curl -s http://127.0.0.1:8790/health         # без ключа
+curl -s -H "Authorization: Bearer $(cat ~/.config/netgate/api.key)" http://127.0.0.1:8790/status
 ```
 
 Другой каталог состояния: `--state-dir DIR` или `NETGATE_STATE_DIR=DIR`.
@@ -81,7 +99,9 @@ sudo bash scripts/install-root.sh
 | `src/netgate/xrayconf.py` | сборка конфига xray, `xray -test` |
 | `src/netgate/apply.py` | запись `xray.json`, ожидание ответа root-хелпера |
 | `src/netgate/health.py` | проверка узла HTTPS через его порт, `health.json`, `dead_nodes` |
-| `src/netgate/timer.py` | user-юниты `netgate-check.{service,timer}` |
+| `src/netgate/api.py` | HTTP API на stdlib (`ThreadingHTTPServer`), ключ `api.key` |
+| `src/netgate/proxyenv.py` | текст и запись `proxy.env` |
+| `src/netgate/timer.py` | user-юниты `netgate-check.{service,timer}`, `netgate-api.service` |
 | `scripts/netgate-apply.py` | root-хелпер: белый список → `xray -test` → бэкап → установка → перезапуск → откат |
 | `scripts/install-root.sh` | установка хелпера и `netgate-apply.{path,service}` (один раз, root) |
 | `src/netgate/config.py` | пути и порты, `config.json` в каталоге состояния |

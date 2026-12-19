@@ -71,12 +71,28 @@
   (на прижатом узле `youtube.com` и `gstatic` отдают 204/200). Для этого нужен отдельный
   `yt-dlp`-probe — это следующий возможный шаг, не сделан.
 
-## Эскиз API (шаг 4)
+## API и proxy.env (шаг 4)
 
-- `GET /health` → `{ok: true}`; `GET /status` → узлы, пулы, последние проверки;
-- `POST /check` → перепроверить узлы сейчас; `GET /nodes`, `POST /nodes`, `DELETE /nodes/<tag>`;
-- `GET /route`, `POST /route` → правила; порт слушать на `0.0.0.0` (требование пользователя
-  — доступ с других машин локальной сети), доступ по ключу.
+- `netgate serve` / `install-api` → user-юнит `netgate-api.service`, `0.0.0.0:8790`
+  (доступ с других машин LAN, как у остальных сервисов). Ключ — `api.key` в каталоге
+  состояния (hex 48, 0600, создаётся при первом `create_server`), заголовок
+  `Authorization: Bearer <key>`. Без ключа — только `GET /health`.
+- Пути: `GET /status` (узлы+health+dead+applied+in_sync), `GET|POST /nodes`,
+  `PATCH|DELETE /nodes/<tag>` (enabled/probe/groups), `GET|POST /routes`,
+  `DELETE /routes/<name>`, `POST /routes/default`, `POST /check {"apply": bool, "url", "tags"}`,
+  `POST /apply`, `GET /proxy.env`.
+- Ошибки: 400 — данные/JSON, 401 — ключ, 404 — нет пути/объекта, 409 — конфликт
+  (занятый тег, нет портов узлов), 502 — apply не удался, 500 — внутренняя (лог + JSON).
+- `netgate env [--write]` и `GET /proxy.env` пишут `~/.config/netgate/proxy.env`:
+  `ALL_PROXY=socks5h://127.0.0.1:10808`, `HTTPS_PROXY/HTTP_PROXY=http://127.0.0.1:10809`,
+  `NO_PROXY=127.0.0.1,localhost,::1`. Проверено: `source proxy.env; curl youtube` → 200 за 2.4 с.
+- Живой прогон 20.12.2026: `/health` 200 без ключа (и с LAN-IP 192.168.1.54:8790),
+  `/status` без ключа 401, с ключом — узлы/маршруты/in_sync; `POST /check` 13 с:
+  de мёртв (curl 28), us 204 · 0.85 с, yt 204 · 1.25 с.
+- video-clipper на netgate: адрес `socks5://127.0.0.1:10808` не менялся, `prepare_source`
+  участка 60–80 с — 40.1 с (окно 31.4 с, 640×360, со звуком), т.е. проект работает без правок.
+- Откат шага 4: `systemctl --user disable --now netgate-api.service` (xray и проекты
+  не затрагиваются); конфиг xray откатывается хелпером (бэкап `config.json.netgate-bak`).
 
 ## Известное состояние (на 20.12.2026)
 
