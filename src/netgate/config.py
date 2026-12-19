@@ -39,7 +39,13 @@ class Config:
 
     @property
     def render_file(self) -> Path:
+        """Запрос на применение: его изменение будит root-хелпер (path-unit)."""
         return self.state_dir / "xray.json"
+
+    @property
+    def preview_file(self) -> Path:
+        """Результат `xray render`: только посмотреть/проверить, никого не будит."""
+        return self.state_dir / "xray.preview.json"
 
     def save(self) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)

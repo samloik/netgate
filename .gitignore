@@ -9,5 +9,5 @@ build/
 # Рабочие данные с адресами и UUID узлов — не в публичный репозиторий.
 nodes.json
 routes.json
-xray.json
+xray*.json
 *.log

@@ -32,6 +32,23 @@
   работает от alex и пишет `xray.json`, применяет root-хелпер (path-unit), с `xray -test`
   и откатом.
 
+## Применение (шаг 2)
+
+- Менеджер от alex пишет `~/.config/netgate/xray.json`; `netgate-apply.path` (PathChanged)
+  запускает `netgate-apply.service` → `/usr/local/sbin/netgate-apply.py`.
+- Хелпер: белый список полей (только log/inbounds/outbounds/routing/burstObservatory;
+  журнал принудительно `/var/log/xray/{access,error}.log`; протоколы vless/socks/freedom/
+  blackhole; входы socks/http, порт 1024–65535, listen 0.0.0.0/127.0.0.1; ссылки правил
+  на существующие outbound/balancer) → `xray -test` → бэкап
+  `/usr/local/etc/xray/config.json.netgate-bak` → установка → `systemctl restart xray` →
+  `is-active` до 5 с; при сбое — возврат бэкапа и перезапуск.
+- Результат (`ok`, `sha`, `message`, `at`) — в `/var/lib/netgate/apply.json` (0644);
+  `netgate apply` сверяет sha и ждёт до 30 с, `netgate doctor` показывает отставание.
+- `netgate xray render` пишет `xray.preview.json` и НЕ будит хелпер (иначе «просто
+  посмотреть» молча применяло бы конфиг).
+- Установка: `sudo bash scripts/install-root.sh` (кладёт хелпер, пишет оба юнита с
+  подставленным `$HOME` пользователя, `daemon-reload`, `enable --now netgate-apply.path`).
+
 ## Эскиз API (шаг 4)
 
 - `GET /health` → `{ok: true}`; `GET /status` → узлы, пулы, последние проверки;

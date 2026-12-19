@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from . import apply as apply_module
 from .config import Config, load_config
 from .importer import ImportErrorXray, import_from_xray
 from .nodes import load_nodes, parse_vless, save_nodes
@@ -211,10 +212,10 @@ def cmd_xray_render(cfg: Config, args: argparse.Namespace) -> int:
         print(render_json(cfg, nodes, routes), end="")
         return 0
     cfg.state_dir.mkdir(parents=True, exist_ok=True)
-    tmp = cfg.render_file.with_name(cfg.render_file.name + ".tmp")
+    tmp = cfg.preview_file.with_name(cfg.preview_file.name + ".tmp")
     tmp.write_text(render_json(cfg, nodes, routes), encoding="utf-8")
-    tmp.replace(cfg.render_file)
-    print(f"конфиг записан: {cfg.render_file}")
+    tmp.replace(cfg.preview_file)
+    print(f"конфиг записан: {cfg.preview_file}")
     if args.check:
         ok, output = validate_config(cfg, config)
         if not ok:
@@ -222,6 +223,26 @@ def cmd_xray_render(cfg: Config, args: argparse.Namespace) -> int:
             return 1
         print("xray -test: Configuration OK")
     return 0
+
+
+def cmd_apply(cfg: Config, args: argparse.Namespace) -> int:
+    nodes = load_nodes(cfg.nodes_file)
+    routes = load_routes(cfg.routes_file)
+    try:
+        result = apply_module.apply_config(
+            cfg,
+            nodes,
+            routes,
+            wait=not args.no_wait,
+            timeout=args.timeout,
+        )
+    except RenderError as exc:
+        _err(f"конфиг не собрался: {exc}")
+        return 1
+    print(result.message)
+    if result.ok:
+        print(f"sha256: {result.sha[:12]}")
+    return 0 if result.ok else 1
 
 
 def cmd_doctor(cfg: Config, args: argparse.Namespace) -> int:
@@ -247,9 +268,27 @@ def cmd_doctor(cfg: Config, args: argparse.Namespace) -> int:
         ok, output = validate_config(cfg, config)
         print(f"  · xray -test: {'OK' if ok else output[:300]}")
         problems += 0 if ok else 1
+    if not apply_module.helper_installed():
+        print("  · root-хелпер не установлен: sudo bash scripts/install-root.sh")
+        problems += 1
+    else:
+        last = apply_module.last_result()
+        wanted = apply_module.sha256_text(render_json(cfg, nodes, routes))
+        if not last:
+            print("  · применение: ещё не было — netgate apply")
+            problems += 1
+        elif last.get("sha") != wanted:
+            print("  · применение: действующий xray отстаёт от собранного — netgate apply")
+            problems += 1
+        elif not last.get("ok"):
+            print(f"  · применение: последняя попытка не удалась ({last.get('at')}): "
+                  f"{last.get('message')}")
+            problems += 1
+        else:
+            print(f"  · применение: OK · {last.get('at')} · sha {str(last.get('sha'))[:12]}")
     active = active_config(cfg)
     if active is not None:
-        print(f"  · действующий конфиг: {cfg.xray_config} (не применяем — см. шаг 2)")
+        print(f"  · действующий конфиг: {cfg.xray_config}")
     print("итог: без замечаний" if problems == 0 else f"итог: замечаний {problems}")
     return 0 if problems == 0 else 1
 
@@ -265,6 +304,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("init").set_defaults(func=cmd_init)
     sub.add_parser("status").set_defaults(func=cmd_status)
     sub.add_parser("doctor").set_defaults(func=cmd_doctor)
+
+    apply_p = sub.add_parser("apply", help="применить конфиг через root-хелпер")
+    apply_p.add_argument("--timeout", type=float, default=30.0)
+    apply_p.add_argument("--no-wait", action="store_true", help="только записать xray.json")
+    apply_p.set_defaults(func=cmd_apply)
 
     nodes_p = sub.add_parser("nodes", help="инвентарь узлов")
     nodes_sub = nodes_p.add_subparsers(dest="nodes_command", required=True)

@@ -16,7 +16,7 @@
    └─────────────┘  (leastPing)             └───────────────────┘
 ```
 
-## Что уже есть (шаг 1)
+## Что уже есть (шаги 1–2)
 
 - `nodes.json` — инвентарь узлов: `vless` (Reality/TLS), `socks`, `direct`. Импорт из
   действующего конфига xray и из ссылки `vless://…`.
@@ -26,9 +26,17 @@
   прицельного использования), балансировщики `leastPing` для пулов из нескольких узлов.
 - Проверка результата через `xray -test`.
 - CLI: `init`, `status`, `nodes …`, `routes …`, `xray render --check`, `doctor`.
+- **Применение через root-хелпер** (`netgate apply`): менеджер от alex пишет
+  `~/.config/netgate/xray.json`; systemd (path-unit `netgate-apply.path`) запускает
+  `/usr/local/sbin/netgate-apply.py`, который пропускает конфиг через белый список полей
+  (журнал — только `/var/log/xray/*`, протоколы — vless/socks/freedom/blackhole, входы —
+  socks/http на портах ≥1024), гоняет `xray -test`, делает бэкап, ставит конфиг,
+  перезапускает xray и при сбое откатывается на прошлый. Результат — в
+  `/var/lib/netgate/apply.json` (его читают `netgate apply` и `netgate doctor`).
+- `xray render` пишет только `xray.preview.json` и ничего не применяет.
 
-Чего ещё нет (следующие шаги): применение конфига на систему (root-хелпер и path-unit),
-проверка здоровья узлов реальным запросом, HTTP API, перевод проектов на netgate.
+Чего ещё нет (следующие шаги): проверка здоровья узлов реальным запросом, HTTP API,
+перевод проектов на netgate.
 
 ## Быстрый старт
 
@@ -43,8 +51,12 @@ make check
 .venv/bin/netgate nodes add 'vless://uuid@host:443?security=reality&sni=…&pbk=…&fp=firefox#Имя'
 .venv/bin/netgate routes add youtube --domains youtube.com,youtu.be --pool proxy-3-youtube
 .venv/bin/netgate routes default proxy-2-us,proxy-3-youtube,direct
-.venv/bin/netgate xray render --check        # записать ~/.config/netgate/xray.json и проверить
+.venv/bin/netgate xray render --check        # xray.preview.json + проверка, ничего не применяет
 .venv/bin/netgate doctor
+
+# один раз (root): хелпер применения + path-unit
+sudo bash scripts/install-root.sh
+.venv/bin/netgate apply                      # записать xray.json и дождаться ответа хелпера
 ```
 
 Другой каталог состояния: `--state-dir DIR` или `NETGATE_STATE_DIR=DIR`.
@@ -57,6 +69,9 @@ make check
 | `src/netgate/routes.py` | маршруты: домены → пул, хранение |
 | `src/netgate/importer.py` | импорт узлов и маршрутов из конфига xray |
 | `src/netgate/xrayconf.py` | сборка конфига xray, `xray -test` |
+| `src/netgate/apply.py` | запись `xray.json`, ожидание ответа root-хелпера |
+| `scripts/netgate-apply.py` | root-хелпер: белый список → `xray -test` → бэкап → установка → перезапуск → откат |
+| `scripts/install-root.sh` | установка хелпера и `netgate-apply.{path,service}` (один раз, root) |
 | `src/netgate/config.py` | пути и порты, `config.json` в каталоге состояния |
 | `src/netgate/cli.py` | CLI на argparse |
 | `tests/` | pytest, CLI проверяется в процессе (`main([...])`) |

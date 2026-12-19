@@ -159,8 +159,9 @@ def test_render_print_and_file(tmp_path, capsys):
     assert printed["inbounds"][0]["port"] == 10808
     assert run(state, "xray", "render") == 0
     assert "конфиг записан" in capsys.readouterr().out
-    written = json.loads((state / "xray.json").read_text(encoding="utf-8"))
+    written = json.loads((state / "xray.preview.json").read_text(encoding="utf-8"))
     assert written["routing"]["rules"][-1]["outboundTag"] == "yt"
+    assert not (state / "xray.json").exists()  # render не становится запросом на применение
 
 
 def test_render_fails_on_unknown_pool(tmp_path, capsys):
@@ -173,12 +174,27 @@ def test_render_fails_on_unknown_pool(tmp_path, capsys):
 
 
 @pytest.mark.skipif(not shutil.which("xray"), reason="xray не установлен")
-def test_render_check_and_doctor(tmp_path, capsys):
+def test_render_check_and_doctor(tmp_path, capsys, monkeypatch):
+    from netgate import apply as apply_module
+    from netgate.config import load_config
+    from netgate.nodes import load_nodes
+    from netgate.routes import load_routes
+    from netgate.xrayconf import render_json
+
     state = tmp_path / "state"
     run(state, "init")
     run(state, "nodes", "add", LINK, "--tag", "yt")
     run(state, "routes", "default", "yt")
     assert run(state, "xray", "render", "--check") == 0
     assert "Configuration OK" in capsys.readouterr().out
+
+    cfg = load_config(state)
+    wanted = apply_module.sha256_text(
+        render_json(cfg, load_nodes(cfg.nodes_file), load_routes(cfg.routes_file))
+    )
+    monkeypatch.setattr(apply_module, "helper_installed", lambda: True)
+    monkeypatch.setattr(
+        apply_module, "last_result", lambda: {"ok": True, "sha": wanted, "at": "сейчас"}
+    )
     assert run(state, "doctor") == 0
     assert "без замечаний" in capsys.readouterr().out
